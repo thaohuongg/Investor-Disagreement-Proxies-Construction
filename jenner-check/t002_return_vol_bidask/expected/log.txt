@@ -1,0 +1,101 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /* stand-in for the upstream stages: a small synthetic CRSP_d (4 stocks x 20 trading days) and a SUV table */
+5          data CRSP_d;
+6            format date date9.;
+7            d=mdy(1,1,2020); n=0;
+8            do while (n<20);
+9              d+1;
+10             if weekday(d) in (2,3,4,5,6) then do;
+11               n+1; date=d;
+12               do permno=10001 to 10004;
+13                 ret=0.02*sin(n*1.3+permno)+0.004*cos(permno);
+14                 bid=20+permno-10000+0.1*sin(n); ask=bid+0.05+0.01*mod(n+permno,3);
+15                 bidlo=bid-0.1; askhi=ask+0.1;
+16                 output;
+17               end;
+18             end;
+19           end;
+20           drop d n;
+21         run;
+NOTE: DATA WORK.CRSP_D
+
+
+NOTE: The data set WORK.CRSP_D has 80 observations and 7 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+22         data suv;
+23           set CRSP_d(keep=date);
+24           by date;
+25           if first.date;
+26           suv=sin(_n_);
+27           format date date9.;
+28         run;
+NOTE: DATA WORK.SUV
+
+
+NOTE: There were 80 observations read from the data set WORK.CRSP_D.
+NOTE: The data set WORK.SUV has 20 observations and 2 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+29                               /* STAGE 3: CONSTRUCT RETURN VOLATILITY */
+30
+31                               /* Return Volatility is calculated as the standard deviation of returns within day */
+32         proc means data=work.crsp_d noprint;
+33             class date;
+34             var ret;
+35             Output out=F1 std= volatility;
+36         run;
+NOTE: PROC MEANS
+NOTE: Output dataset WORK.F1 has 21 observations and 4 variables.
+NOTE: PROC MEANS statement used.
+37
+38                             /* STAGE 4: CONSTRUCT BID-ASK SPREAD */
+39                             /* Market Bid-Ask Spread in Percentage is calculated as the average of bid-ask spreads in percentage within day   */
+40
+41         Data BA;
+42          set work.crsp_d;
+43          midpoint=coalesce(mean(ask,bid),mean(askhi,bidlo));
+44          baspread=coalesce(ask-bid, askhi-bidlo)/midpoint;
+45          run;
+NOTE: DATA WORK.BA
+
+
+NOTE: There were 80 observations read from the data set WORK.CRSP_D.
+NOTE: The data set WORK.BA has 80 observations and 9 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+46
+47
+48          proc means data=work.BA noprint;
+49             class date;
+50             var baspread;
+51             Output out=Bid_ask mean= bid_ask;
+52         run;
+NOTE: PROC MEANS
+NOTE: Output dataset WORK.BID_ASK has 21 observations and 4 variables.
+NOTE: PROC MEANS statement used.
+53
+54                      /* Put Unexplained Trading Volume and Return Volatility into 1 file */
+55         /* *************************************************************************************** */
+56         Data combine;
+57         merge suv F1 Bid_ask ;
+58         by date;
+59         keep volatility date suv bid_ask;
+60         if nmiss(of suv date volatility bid_ask:) then delete;
+61         run;
+NOTE: DATA WORK.COMBINE
+
+
+NOTE: There were 20 observations read from the data set WORK.SUV.
+NOTE: There were 21 observations read from the data set WORK.F1.
+NOTE: There were 21 observations read from the data set WORK.BID_ASK.
+NOTE: The data set WORK.COMBINE has 20 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds

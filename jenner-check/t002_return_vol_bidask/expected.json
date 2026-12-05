@@ -1,0 +1,18 @@
+{
+  "_captured_at": "2026-12-05T05:55:08.286874Z",
+  "_captured_run_id": "r_1e1dfa38b8f54397963de2957dd63152",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "WORK.COMBINE has 20 observations",
+    "WORK.F1 has 21 observations"
+  ],
+  "log_does_not_contain": [
+    "ERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}
