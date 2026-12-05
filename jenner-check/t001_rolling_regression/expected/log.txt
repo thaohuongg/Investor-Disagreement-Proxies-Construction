@@ -1,0 +1,186 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /* stand-in for the WRDS CRSP environment: a small synthetic daily file (one stock, 80 trading days) */
+5          libname crsp '.';
+NOTE: Library CRSP assigned path=..
+6          data crsp.dsi;
+7            format date date9.;
+8            d=mdy(1,1,2020); n=0;
+9            do while (n<80);
+10             d+1;
+11             if weekday(d) in (2,3,4,5,6) then do; date=d; n+1; output; end;
+12           end;
+13           keep date;
+14         run;
+NOTE: DATA CRSP.DSI
+
+
+NOTE: The data set CRSP.DSI has 80 observations and 1 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+15
+16         %macro CrspMerge(s=d,start=,end=,sfvars=,sevars=,filters=);
+17           data CRSP_d;
+18             set crsp.dsi;
+19             permno=10001; shrcd=11; exchcd=1;
+20             i=_n_;
+21             ret=0.02*sin(i*1.7)+0.005*cos(i*0.6);
+22             vol=5000+300*sin(i*0.9)+4000*abs(ret)+50*mod(i*37,11);
+23             bid=20+0.1*sin(i); ask=bid+0.05+0.01*mod(i,3);
+24             bidlo=bid-0.1; askhi=ask+0.1;
+25             shrout=1000; cfacpr=1; cfacshr=1;
+26             drop i;
+27           run;
+28         %mend;
+29         %let estwindow=60;
+30         %let lag=7;
+31         %let gap=3;
+32         %let begdate=01jan1980;
+33         %let enddate=30sep2022;
+34         %let stocks_filter=shrcd in (10,11);
+35         %let exch_filter=exchcd in (1,2,3,4);
+36         %let dsevars=shrcd exchcd;
+37         %let dsfvars = vol ret bid ask bidlo askhi shrout cfacpr cfacshr; /*CRSP stock file variables           */
+38
+39                        libname home '~';
+NOTE: Library HOME does not exist.
+NOTE: Library HOME assigned path=~.
+40
+41                          options sasautos=('/wrds/wrdsmacros/', SASAUTOS) MAUTOSOURCE;
+NOTE: Option SASAUTOS changed to /wrds/wrdsmacros/ SASAUTOS.
+42
+43
+44                           /* STAGE 1: MERGE CRSP STOCK AND EVENTS DATA                                         */
+45
+46                           /* Merge CRSP stock (dsf) and event (dse) files into the output file named "CRSP_D"             */
+47
+48          %CrspMerge(s=d,start=&begdate,end=&enddate,sfvars=&dsfvars,sevars=&dsevars,
+49                     filters=&exch_filter and &stocks_filter);
+NOTE: DATA WORK.CRSP_D
+
+
+NOTE: There were 80 observations read from the data set CRSP.DSI.
+NOTE: The data set WORK.CRSP_D has 80 observations and 13 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+50
+51
+52                           /*   STAGE 2: CONSTRUCT UNEXPLAINED VOLUME           */
+53          Proc Sql;
+54            create view Market_Vol
+55         /*        calculate market volatility as the sum of volatility of all stocks within day */
+56                as select a.date, sum(vol*cfacshr)
+57                    as market_vol
+58             from CRSP_d a
+59             group by date
+60             order by date;
+61
+62           create view Market_Return
+63         /*   calculate market return as the average of return of all stock within day (equal-weighted-return) */
+64                as select a.date, avg(ret)
+65                   as market_return
+66             from CRSP_d a
+67             group by date
+68             order by date;
+69
+70                  quit;
+NOTE: PROC SQL 
+
+NOTE: View Market_Vol created.
+NOTE: View Market_Return created.
+NOTE: PROC SQL statement used.
+71
+72         Data Standardize_Unexplained_Volume; merge  Market_Vol Market_Return;
+73
+74         Proc Sort Data=Standardize_Unexplained_Volume nodupkey; by date;run;
+NOTE: DATA WORK.STANDARDIZE_UNEXPLAINED_VOLUME
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 80 observations read from the data set WORK.MARKET_VOL.
+NOTE: There were 80 observations read from the data set WORK.MARKET_RETURN.
+NOTE: The data set WORK.STANDARDIZE_UNEXPLAINED_VOLUME has 80 observations and 3 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.STANDARDIZE_UNEXPLAINED_VOLUME
+
+NOTE: There were 80 observations read from the data set WORK.STANDARDIZE_UNEXPLAINED_VOLUME.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.STANDARDIZE_UNEXPLAINED_VOLUME has 80 observations and 3 variables.
+NOTE: PROC SORT statement used.
+75
+76
+77         Data Standardize_Unexplained_Volume; set Standardize_Unexplained_Volume;
+78            by date;
+79         /*    Divide return-variable into two seperate variable */
+80               ret_pos=(market_return>0)*abs(market_return);
+81               ret_neg=(market_return<0 and not missing(market_return))*abs(market_return);
+82                 run;
+NOTE: DATA WORK.STANDARDIZE_UNEXPLAINED_VOLUME
+
+
+NOTE: There were 80 observations read from the data set WORK.STANDARDIZE_UNEXPLAINED_VOLUME.
+NOTE: The data set WORK.STANDARDIZE_UNEXPLAINED_VOLUME has 80 observations and 5 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+83
+84
+85         /*Create trading calendar based on the length of estimation window (estwindow), */
+86         /*and the trading day gap between the end of estimation period and the date     */
+87         /*of the actual unexplained volume calculation. Using trading calendar ensures  */
+88         /* that the same number of trading days is used in calculations    */
+89         Data _Caldates;
+90              merge Crsp.Dsi (keep=date rename=(date=estper_beg))
+91              Crsp.Dsi (keep=date firstobs=%eval(&estwindow) rename=(date=estper_end))
+92              Crsp.Dsi (keep=date firstobs=%eval(&estwindow+&gap+1));
+93              format estper_beg estper_end date date9.;
+94              if missing(estper_beg)=0 and missing(estper_end)=0 and missing(date)=0;
+95         run;
+NOTE: DATA WORK._CALDATES
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 80 observations read from the data set CRSP.DSI.
+NOTE: There were 21 observations read from the data set CRSP.DSI.
+NOTE: There were 17 observations read from the data set CRSP.DSI.
+NOTE: The data set WORK._CALDATES has 17 observations and 3 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+96
+97         proc sql noprint;
+98             create table Start as
+99             select a.date, abs(a.estper_beg-b.first_date) as dist, b.last_date format=date9.
+100            from _Caldates a, (
+101                    select min(date) as first_date, max(date) as last_date
+102                    from Standardize_Unexplained_Volume (where=(not missing(market_vol)))) b
+103            having dist=min(dist)
+104            order by date desc;
+105
+106            select date format=8., last_date format=8. into: k_start,
+107                                                           : k_end
+108            from start (firstobs=1);
+109        quit;
+NOTE: PROC SQL 
+
+NOTE: The execution of this query involves performing one or more Cartesian product joins that can not be optimized.
+NOTE: The query requires remerging summary statistics back with the original data.
+NOTE: Table WORK.START created, with 1 rows and 3 columns.
+NOTE: PROC SQL statement used.
+110
+111        /*Starting and ending trading days for the rolling regressions module required     */
+112        /*to calculate stock return volatility and standardized unexplained volume         */
+113        %put 'Starting Date For Rolling Regressions '; %put %sysfunc(putn(&k_start,date9.));
+114        %put 'Ending Date For Rolling Regressions ';   %put %sysfunc(putn(&k_end,date9.));
+115
+116        options nosource nonotes;
+'Starting Date For Rolling Regressions '
+31MAR2020
+'Ending Date For Rolling Regressions '
+22APR2020
